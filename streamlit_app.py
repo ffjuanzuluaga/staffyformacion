@@ -911,30 +911,68 @@ with tab_staff:
 
     renov_mes = int(renewals.loc[renewals["mes"] == mes_actual_key].shape[0]) if renewals is not None and not renewals.empty else 0
     render_linea_comun("Staff", "Plazas activas actualmente", plazas_actuales)
-    if plazas_detalle is not None and not plazas_detalle.empty:
-        nombres = ", ".join(
-            f"{r['name']} ({r['cliente']})"
-            for _, r in plazas_detalle.iterrows()
-            if "name" in plazas_detalle.columns
-        )
-        st.caption(
-            f"Activa hoy ({hoy:%d/%m/%Y}) = En progreso/Pausada **y** "
-            f"`start_date` ≤ hoy ≤ `end_date`. Misma regla que firefly_sale_staff. "
-            f"Hoy suman: **{nombres}**. "
-            f"Las En progreso con inicio futuro (p. ej. 2027) no cuentan."
-        )
-        cols_act = [c for c in [
-            "name", "cliente", "recurso", "rol", "subscription_state",
-            "start_date", "end_date", "recurring_monthly", "chain_id",
-        ] if c in plazas_detalle.columns]
-        with st.expander(f"Ver las {plazas_actuales} plazas que suman hoy", expanded=True):
-            st.dataframe(plazas_detalle[cols_act], use_container_width=True, hide_index=True)
-    else:
-        st.caption(
-            f"Activa hoy ({hoy:%d/%m/%Y}) = En progreso/Pausada **y** "
-            f"`start_date` ≤ hoy ≤ `end_date`. Ninguna cumple vigencia hoy."
-        )
     st.metric(f"Suscripciones renovadas en {mes_actual_label}", renov_mes)
+
+    st.markdown(f"#### Plazas activas hoy ({hoy:%d/%m/%Y})")
+    st.caption(
+        "Misma regla que el cron de OC en firefly_sale_staff: "
+        "`subscription_state` En progreso/Pausada **y** "
+        "`start_date` ≤ hoy ≤ `end_date` (sin fin = sin tope). "
+        "Una fila = una plaza (cadena `origin_order_id`)."
+    )
+    if plazas_detalle is not None and not plazas_detalle.empty:
+        tabla_activas = plazas_detalle.copy()
+        rename_act = {
+            "name": "OV",
+            "cliente": "Cliente",
+            "recurso": "Recurso",
+            "rol": "Rol",
+            "responsable": "Responsable",
+            "equipo": "Equipo",
+            "subscription_state": "Estado",
+            "start_date": "Inicio",
+            "end_date": "Fin",
+            "next_invoice_date": "Próx. factura",
+            "recurring_monthly": "MRR",
+            "staff_purchase_amount": "Costo recurso",
+            "monthly_amount_company_currency": "Ingreso mes COP",
+            "purchase_amount_company_currency": "Costo mes COP",
+            "margin_company_currency": "Margen COP",
+            "chain_id": "Cadena",
+            "plan": "Plan",
+        }
+        cols_pref = [
+            "name", "cliente", "recurso", "rol", "responsable", "equipo",
+            "subscription_state", "start_date", "end_date", "next_invoice_date",
+            "recurring_monthly", "staff_purchase_amount",
+            "monthly_amount_company_currency", "purchase_amount_company_currency",
+            "margin_company_currency", "plan", "chain_id",
+        ]
+        cols_act = [c for c in cols_pref if c in tabla_activas.columns]
+        vista = tabla_activas[cols_act].rename(columns={c: rename_act.get(c, c) for c in cols_act})
+        # Fechas legibles
+        for col_fecha in ("Inicio", "Fin", "Próx. factura"):
+            if col_fecha in vista.columns:
+                vista[col_fecha] = pd.to_datetime(vista[col_fecha], errors="coerce").dt.strftime("%d/%m/%Y")
+        if "Estado" in vista.columns:
+            vista["Estado"] = vista["Estado"].map({
+                "3_progress": "En progreso",
+                "4_paused": "Pausada",
+            }).fillna(vista["Estado"])
+        st.dataframe(
+            vista,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "MRR": st.column_config.NumberColumn("MRR", format="$%,.0f"),
+                "Costo recurso": st.column_config.NumberColumn("Costo recurso", format="$%,.0f"),
+                "Ingreso mes COP": st.column_config.NumberColumn("Ingreso mes COP", format="$%,.0f"),
+                "Costo mes COP": st.column_config.NumberColumn("Costo mes COP", format="$%,.0f"),
+                "Margen COP": st.column_config.NumberColumn("Margen COP", format="$%,.0f"),
+            },
+        )
+    else:
+        st.info("Ninguna plaza cumple vigencia hoy (En progreso/Pausada + start/end).")
 
     st.divider()
     st.markdown("#### 📈 Tendencia de plazas (12 meses) y proyección (6 meses, plazas ya vendidas)")

@@ -70,7 +70,7 @@ OTHER_TEAMS_NORM = {
 # id=5 TRANSFORMACION DIGITAL en Firefly (no es Formación).
 OTHER_TEAM_IDS = {5}
 # Bust de caché Streamlit cuando cambia la lógica de clasificación / vendido Staff.
-_DATA_VERSION = 38
+_DATA_VERSION = 39
 
 
 def allowed_team_ids() -> set[int]:
@@ -1195,7 +1195,7 @@ def load_staff_sale_orders():
         )
     wanted = [
         "name", "partner_id", "user_id", "team_id", "state", "subscription_state",
-        "start_date", "end_date", "origin_order_id", "service_line",
+        "start_date", "end_date", "next_invoice_date", "origin_order_id", "service_line",
         "recurring_monthly", "amount_untaxed", "currency_id", "currency_rate",
         "staff_role_id", "staff_profile", "staff_resource_partner_id",
         "staff_purchase_amount", "staff_purchase_currency_id",
@@ -1227,6 +1227,8 @@ def load_staff_sale_orders():
     df["end_date"] = pd.to_datetime(df.get("end_date"), errors="coerce")
     df["date_start"] = df["start_date"]
     df["date_end"] = df["end_date"]
+    if "next_invoice_date" in df.columns:
+        df["next_invoice_date"] = pd.to_datetime(df["next_invoice_date"], errors="coerce")
 
     # Cadena = 1 plaza comercial
     origin = m2o_id(df["origin_order_id"]) if "origin_order_id" in df else pd.Series([pd.NA] * len(df))
