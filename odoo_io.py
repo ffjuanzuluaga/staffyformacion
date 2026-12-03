@@ -70,7 +70,7 @@ OTHER_TEAMS_NORM = {
 # id=5 TRANSFORMACION DIGITAL en Firefly (no es Formación).
 OTHER_TEAM_IDS = {5}
 # Bust de caché Streamlit cuando cambia la lógica de clasificación / vendido Staff.
-_DATA_VERSION = 41
+_DATA_VERSION = 42
 
 
 def allowed_team_ids() -> set[int]:
@@ -1119,6 +1119,9 @@ def staff_vigente_mask(df: pd.DataFrame, as_of=None) -> pd.Series:
 
     Misma regla que `firefly_sale_staff` al buscar contratos activos para OC.
     Sin `start_date` la fila NO cuenta (no abrir el filtro).
+
+    Además: la OV debe existir ya en `as_of` (`date_order` / `create_date` ≤ corte).
+    Evita contar inicios retroactivos (p. ej. DECEVAL start 12/09 creada el 22/10).
     """
     if df is None or df.empty:
         return pd.Series(dtype=bool)
@@ -1135,10 +1138,23 @@ def staff_vigente_mask(df: pd.DataFrame, as_of=None) -> pd.Series:
     start = pd.to_datetime(df[start_col], errors="coerce").dt.normalize()
     started = start.notna() & (start <= as_of)
     if end_col is None:
-        return started
-    end = pd.to_datetime(df[end_col], errors="coerce").dt.normalize()
-    not_ended = end.isna() | (end >= as_of)
-    return started & not_ended
+        vigente = started
+    else:
+        end = pd.to_datetime(df[end_col], errors="coerce").dt.normalize()
+        not_ended = end.isna() | (end >= as_of)
+        vigente = started & not_ended
+
+    # Documento comercial ya creado/confirmado a la fecha de corte.
+    doc = None
+    if "date_order" in df.columns:
+        doc = pd.to_datetime(df["date_order"], errors="coerce").dt.normalize()
+    if "create_date" in df.columns:
+        created = pd.to_datetime(df["create_date"], errors="coerce").dt.normalize()
+        doc = created if doc is None else doc.fillna(created)
+    if doc is not None:
+        existente = doc.notna() & (doc <= as_of)
+        vigente = vigente & existente
+    return vigente
 
 
 def staff_active_state_mask(df: pd.DataFrame) -> pd.Series:
@@ -1199,7 +1215,7 @@ def load_staff_sale_orders():
         "recurring_monthly", "amount_untaxed", "currency_id", "currency_rate",
         "staff_role_id", "staff_profile", "staff_resource_partner_id",
         "staff_purchase_amount", "staff_purchase_currency_id",
-        "plan_id", "is_subscription", "date_order",
+        "plan_id", "is_subscription", "date_order", "create_date",
     ]
     fields = pick_fields("sale.order", wanted)
     domain = [("service_line", "=", "staff")]
@@ -1229,6 +1245,10 @@ def load_staff_sale_orders():
     df["date_end"] = df["end_date"]
     if "next_invoice_date" in df.columns:
         df["next_invoice_date"] = pd.to_datetime(df["next_invoice_date"], errors="coerce")
+    if "date_order" in df.columns:
+        df["date_order"] = pd.to_datetime(df["date_order"], errors="coerce")
+    if "create_date" in df.columns:
+        df["create_date"] = pd.to_datetime(df["create_date"], errors="coerce")
 
     # Cadena = 1 plaza comercial
     origin = m2o_id(df["origin_order_id"]) if "origin_order_id" in df else pd.Series([pd.NA] * len(df))

@@ -781,8 +781,9 @@ with tab_resumen:
     st.caption(
         f"Fuente: {fuente_plazas}. "
         f"El gráfico cuenta plazas **al cierre de cada mes** "
-        f"(start ≤ fin_mes ≤ end), no quien solo tocó el mes unos días. "
-        f"Histórico incluye contratos ya cerrados si aún estaban vigentes ese cierre; "
+        f"(start ≤ fin_mes ≤ end) y solo si la OV ya existía (`date_order` ≤ corte) "
+        f"— no cuenta inicios retroactivos. "
+        f"Histórico incluye churn si aún estaban vigentes ese cierre; "
         f"proyección = solo En progreso/Pausada ya vendidas."
     )
     if err_staff:
