@@ -70,7 +70,7 @@ OTHER_TEAMS_NORM = {
 # id=5 TRANSFORMACION DIGITAL en Firefly (no es Formación).
 OTHER_TEAM_IDS = {5}
 # Bust de caché Streamlit cuando cambia la lógica de clasificación / vendido Staff.
-_DATA_VERSION = 40
+_DATA_VERSION = 41
 
 
 def allowed_team_ids() -> set[int]:
@@ -1567,16 +1567,22 @@ def plan_period_months(value, unit) -> float:
 
 def staffing_coverage(df: pd.DataFrame, months: list[str],
                       states: tuple[str, ...] = STAFF_COVERAGE_STATES) -> pd.DataFrame:
-    """Plazas cubiertas por mes. Si hay `chain_id`, cuenta cadenas (no eslabones)."""
-    if df.empty:
+    """Plazas activas al **cierre de cada mes** (no solape parcial del mes).
+
+    Misma regla que el KPI / cron firefly_sale_staff, evaluada al último día:
+      · estado en `states` (histórico: confirmed+done; proyección: confirmed)
+      · start_date ≤ fin_mes
+      · end_date vacío o ≥ fin_mes
+    Así un churn con fin el día 8 no infla el cierre de ese mes.
+    Una plaza = una cadena (`chain_id`).
+    """
+    if df is None or df.empty:
         return pd.DataFrame({"mes": months, "activas": [0] * len(months)})
     sub = df[df["state"].isin(states)] if "state" in df.columns else df
-    start_col = "date_start" if "date_start" in sub.columns else "start_date"
-    end_col = "date_end" if "date_end" in sub.columns else "end_date"
     rows = []
     for mes in months:
-        mask = coverage_mask(sub, start_col, end_col, mes)
-        active = sub[mask]
+        as_of = pd.Period(mes, freq="M").to_timestamp(how="end").normalize()
+        active = sub.loc[staff_vigente_mask(sub, as_of=as_of)] if not sub.empty else sub
         if "chain_id" in active.columns:
             n = int(active["chain_id"].nunique())
         else:
@@ -1586,15 +1592,19 @@ def staffing_coverage(df: pd.DataFrame, months: list[str],
 
 
 def subscription_coverage(df: pd.DataFrame, months: list[str]) -> pd.DataFrame:
-    if df.empty:
+    """Plazas/suscripciones activas al cierre de cada mes (fallback sin service_line)."""
+    if df is None or df.empty:
         return pd.DataFrame({"mes": months, "activas": [0] * len(months)})
     sub = df
     if "subscription_state" in df.columns:
-        sub = df[df["subscription_state"].isin(SUB_ACTIVE_STATES)]
+        # Histórico: incluir churn/renewed para reconstruir vigencia por end_date.
+        sub = df[df["subscription_state"].isin(
+            (*SUB_ACTIVE_STATES, "6_churn", "5_renewed")
+        )]
     rows = []
     for mes in months:
-        mask = coverage_mask(sub, "start_date", "end_date", mes)
-        active = sub[mask]
+        as_of = pd.Period(mes, freq="M").to_timestamp(how="end").normalize()
+        active = sub.loc[staff_vigente_mask(sub, as_of=as_of)] if not sub.empty else sub
         if "chain_id" in active.columns or "origin_id" in active.columns:
             key = "chain_id" if "chain_id" in active.columns else "origin_id"
             n = int(pd.to_numeric(active[key], errors="coerce").nunique())

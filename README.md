@@ -47,7 +47,8 @@ Cuentas analíticas: `Staffing IT`, `Formación TI`, `Fábrica Software`.
 | Indicador | Modelo / campo |
 |---|---|
 | Plazas activas | Foto al **fin del rango** del filtro: `sale.order` `service_line=staff`, En progreso/Pausada **y** `start_date` ≤ corte ≤ `end_date`. Misma regla que el cron de OC en `firefly_sale_staff`. 1 plaza = cadena `origin_order_id` |
-| Proyección de plazas | 6 meses desde el fin del filtro; cobertura por vigencia `start_date`/`end_date` (incluye futuros ya vendidos) |
+| Serie plazas (gráfico) | **Al cierre de cada mes** (`start` ≤ fin_mes ≤ `end`). Histórico incluye churn si aún estaban vigentes ese día; no cuenta quien solo solapó unos días del mes |
+| Proyección de plazas | 6 meses desde el fin del filtro; solo En progreso/Pausada ya vendidas |
 | Renovaciones del mes | `firefly.sale.staff.history` (`event_type=renewal`). Fallback: `sale.order.log` transferencias |
 | Rentabilidad Staff (recurso) | `recurring_monthly` − `staff_purchase_amount` − fijo de Diego (COP) |
 | Vendido / Cierre Staff | Oportunidades **ganadas** (`won_status=won`): Σ `expected_revenue` por mes de **`date_closed`** (fecha en que se marcó Ganado). No usa OV ni MRR |

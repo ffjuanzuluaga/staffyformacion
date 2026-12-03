@@ -779,9 +779,11 @@ with tab_resumen:
         delta = int(proy_plazas["activas"].iloc[-1] - plazas_al_corte)
         c3.metric("Variación esperada", f"{delta:+d}")
     st.caption(
-        f"Fuente: {fuente_plazas} (misma regla que el cron de OC en firefly_sale_staff). "
-        f"Histórico = 12 meses hasta el fin del filtro; proyección = 6 meses desde ahí. "
-        f"Solo plazas YA vendidas con vigencia (no ventas nuevas)."
+        f"Fuente: {fuente_plazas}. "
+        f"El gráfico cuenta plazas **al cierre de cada mes** "
+        f"(start ≤ fin_mes ≤ end), no quien solo tocó el mes unos días. "
+        f"Histórico incluye contratos ya cerrados si aún estaban vigentes ese cierre; "
+        f"proyección = solo En progreso/Pausada ya vendidas."
     )
     if err_staff:
         st.warning(err_staff)
@@ -990,11 +992,14 @@ with tab_staff:
     if staff_req is not None and not staff_req.empty:
         historico = staffing_coverage(staff_req, meses_12)
         proyeccion = staffing_coverage(staff_req, meses_6fwd, states=("confirmed",))
-        fuente = "vigencia `start_date`/`end_date` de sale.order Staff (firefly_sale_staff)"
+        fuente = (
+            "sale.order Staff · activas al **cierre de cada mes** "
+            "(start ≤ fin_mes ≤ end; histórico incluye churn aún vigentes ese día)"
+        )
     elif subs_df is not None and not subs_df.empty:
         historico = subscription_coverage(subs_df, meses_12)
         proyeccion = subscription_coverage(subs_df, meses_6fwd)
-        fuente = "start_date/end_date de suscripciones (sale.order)"
+        fuente = "suscripciones · activas al cierre de cada mes"
     else:
         historico = pd.DataFrame()
         proyeccion = pd.DataFrame()
@@ -1011,7 +1016,7 @@ with tab_staff:
             proyeccion.assign(tipo="Proyección (plazas ya vendidas)"),
         ], ignore_index=True)
         fig = px.line(combinado, x="mes", y="activas", color="tipo", markers=True,
-                      title="Plazas activas — histórico y proyección",
+                      title="Plazas activas al cierre de mes — histórico y proyección",
                       labels={"activas": "Plazas", "mes": "Mes"})
         st.plotly_chart(fig, use_container_width=True)
         st.caption(f"Fuente: {fuente}. No incluye ventas futuras aún no cerradas.")
