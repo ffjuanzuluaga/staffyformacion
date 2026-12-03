@@ -1,12 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Cierre Staff — valor vendido por oportunidades ganadas.
+"""Cierre Staff — valor vendido = CRM ganadas + renovaciones.
 
 Regla de negocio:
-  Valor = `expected_revenue` de oportunidades CRM **ganadas** (`won_status=won`).
-  Mes del gráfico = **date_closed** (fecha en que se marcó Ganado).
-
-  No entran perdidas ni abiertas.
-  No se usa create_date de la OV ni create_date de la oportunidad.
+  1) Nuevo negocio = `expected_revenue` de opp **ganadas** · mes = **date_closed**.
+  2) Renovación = valor de la OV nueva (MRR×meses o amount_untaxed) · mes = fecha
+     del evento `firefly.sale.staff.history` (event_type=renewal).
+  3) Si la OV de renovación ya tiene una opp ganada en (1), no se suma de nuevo.
 
   Fallback si won_opps es None (legado):
     MRR × ciclos + (MRR/30)×días por OV, o sale.order Staff.
@@ -288,18 +287,93 @@ def log_cierre_monthly(logs: pd.DataFrame, months: list[str],
                          "fuente": [fuente] * len(months)})
 
 
+def cierre_from_staff_renewals(renewals: pd.DataFrame | None, months: list[str],
+                               won_opps: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Valor de renovaciones Staff por mes del evento (OV nueva).
+
+    Valor = MRR×meses del nuevo tramo (o amount_untaxed).
+    Si la OV de renovación ya tiene una opp ganada contada en `won_opps`,
+    se omite para no duplicar.
+    """
+    fuente = "renovación Staff · OV nueva · mes del evento"
+    if not months:
+        return pd.DataFrame(columns=["mes", "vendido", "fuente"])
+    empty = pd.DataFrame({"mes": months, "vendido": [0.0] * len(months),
+                          "fuente": [fuente] * len(months)})
+    if renewals is None or renewals.empty:
+        return empty
+
+    df = renewals.copy()
+    if "mes" not in df.columns and "date" in df.columns:
+        df["date"] = pd.to_datetime(df["date"], errors="coerce")
+        df = df[df["date"].notna()].copy()
+        df["mes"] = df["date"].dt.to_period("M").astype(str)
+    df = df[df["mes"].isin(months)].copy() if "mes" in df.columns else df.iloc[0:0]
+    if df.empty:
+        return empty
+
+    # No duplicar si esa renovación ya se vendió vía CRM ganada.
+    won_ids: set[int] = set()
+    if won_opps is not None and not won_opps.empty and "id" in won_opps.columns:
+        won_ids = {
+            int(i) for i in pd.to_numeric(won_opps["id"], errors="coerce").dropna().unique()
+        }
+    if won_ids and "opp_id" in df.columns:
+        opp = pd.to_numeric(df["opp_id"], errors="coerce")
+        df = df[opp.isna() | ~opp.isin(won_ids)].copy()
+    if df.empty:
+        return empty
+
+    mrr = pd.to_numeric(df.get("recurring_monthly", 0), errors="coerce").fillna(0.0)
+    untaxed = pd.to_numeric(df.get("amount_untaxed", 0), errors="coerce").fillna(0.0)
+    start = df["start_date"] if "start_date" in df.columns else pd.Series(pd.NaT, index=df.index)
+    end = df["end_date"] if "end_date" in df.columns else pd.Series(pd.NaT, index=df.index)
+    df["valor_vendido"] = [
+        valor_vendido_contrato(m, s, e, u, 0.0)
+        for m, s, e, u in zip(mrr, start, end, untaxed)
+    ]
+    df = df[df["valor_vendido"] > 0]
+    if df.empty:
+        return empty
+
+    por_mes = (
+        df.groupby("mes", as_index=False)["valor_vendido"]
+        .sum()
+        .rename(columns={"valor_vendido": "vendido"})
+    )
+    out = pd.DataFrame({"mes": months}).merge(por_mes, on="mes", how="left")
+    out["vendido"] = out["vendido"].fillna(0.0)
+    out["fuente"] = fuente
+    return out
+
+
 def staff_cierre_monthly(requests: pd.DataFrame | None, subs: pd.DataFrame | None,
                          months: list[str], team_id: int | None = None,
                          logs: pd.DataFrame | None = None,
                          plans: pd.DataFrame | None = None,
-                         won_opps: pd.DataFrame | None = None) -> pd.DataFrame:
-    """Cierre Staff = solo opp ganadas · date_closed · expected_revenue.
+                         won_opps: pd.DataFrame | None = None,
+                         renewals: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Cierre Staff = opp ganadas (CRM) + renovaciones (OV nueva), sin duplicar.
 
-    Si se pasa `won_opps` (aunque vacío), no se mezcla con MRR/OV: el reporte
-    queda uniforme con la fecha en que se marcó Ganado.
+    · Nuevo negocio: expected_revenue · date_closed
+    · Renovación: valor del nuevo tramo · fecha del evento de renovación
     """
     if won_opps is not None:
-        return cierre_from_won_opps(won_opps, months, team_id=team_id)
+        crm = cierre_from_won_opps(won_opps, months, team_id=team_id)
+        ren = cierre_from_staff_renewals(renewals, months, won_opps=won_opps)
+        out = pd.DataFrame({"mes": months})
+        out = out.merge(crm[["mes", "vendido"]].rename(columns={"vendido": "crm"}), on="mes", how="left")
+        out = out.merge(ren[["mes", "vendido"]].rename(columns={"vendido": "renov"}), on="mes", how="left")
+        out["crm"] = out["crm"].fillna(0.0)
+        out["renov"] = out["renov"].fillna(0.0)
+        out["vendido"] = out["crm"] + out["renov"]
+        if float(out["renov"].sum()) > 0 and float(out["crm"].sum()) > 0:
+            out["fuente"] = "CRM ganadas + renovaciones Staff"
+        elif float(out["renov"].sum()) > 0:
+            out["fuente"] = "renovaciones Staff · OV nueva"
+        else:
+            out["fuente"] = crm["fuente"].iloc[0] if not crm.empty else "crm.lead ganadas"
+        return out[["mes", "vendido", "fuente"]]
     if subs is not None and not subs.empty:
         out = subscription_cierre_from_subs(subs, months, team_id=team_id, plans=plans)
         if float(out["vendido"].sum()) > 0:
@@ -317,6 +391,7 @@ __all__ = [
     "contract_months",
     "valor_vendido_contrato",
     "cierre_from_won_opps",
+    "cierre_from_staff_renewals",
     "log_cierre_monthly",
     "staff_cierre_monthly",
     "staff_cierre_detail",

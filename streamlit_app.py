@@ -68,7 +68,8 @@ st.set_page_config(
 
 
 # Vendido (Formación / Fábrica) = amount_untaxed_company (COP, OV + TRM).
-# Vendido Staff (KPI período) = expected_revenue ganadas · date_closed (cuando se ganó).
+# Vendido Staff (KPI período) = CRM ganadas (expected_revenue · date_closed)
+#                              + renovaciones (valor OV nueva · fecha evento).
 # Cierre Staff (gráfico) = misma base.
 # Facturado = amount_untaxed_signed → base imponible en COP compañía
 # (Odoo ya convierte USD→COP al contabilizar). NC restan.
@@ -331,8 +332,7 @@ mrr_report, err_mrr_report = load_sale_order_log_report(d1, d2, team_ids)
 sub_plans = load_subscription_plans()
 projects, err_proj = load_projects(d1, d2)
 
-# Staff: KPI y gráfico = mismas ganadas que won_all (date_closed = cuando se ganó).
-# No se mezcla MRR/OV en la serie de vendido.
+# Staff: Vendido = CRM ganadas (date_closed) + renovaciones (OV nueva, sin duplicar).
 won_staff = filtro_linea(won_all, "Staff") if not won_all.empty else won_all
 staff_recurrente_mes = staff_recurrente_monthly(
     staff_req, subs_df, months_year, team_id=staff_team_id
@@ -340,6 +340,7 @@ staff_recurrente_mes = staff_recurrente_monthly(
 staff_cierre_mes = staff_cierre_monthly(
     staff_req, subs_df, months_year, team_id=staff_team_id,
     won_opps=won_staff if won_staff is not None else pd.DataFrame(),
+    renewals=renewals if renewals is not None else pd.DataFrame(),
 )
 staff_cierre_anual = (
     float(staff_cierre_mes["vendido"].sum()) if not staff_cierre_mes.empty else 0.0
@@ -347,7 +348,7 @@ staff_cierre_anual = (
 staff_cierre_fuente = (
     str(staff_cierre_mes["fuente"].iloc[0]) if not staff_cierre_mes.empty else "cierre"
 )
-# KPI «Vendido» Staff = mismo total que el cierre (oportunidad).
+# KPI «Vendido» Staff = cierre (CRM + renovaciones).
 staff_vendido_anual = staff_cierre_anual
 staff_vendido_fuente = staff_cierre_fuente
 staff_vendido_mes = staff_cierre_mes
@@ -420,7 +421,9 @@ def chart_venta_vs_meta(linea: str, sales: pd.DataFrame):
     meta_m = meta_anual_de(metas_lineas, linea) / 12
     if linea == "Staff":
         scol = STAFF_VENDIDO_COL
-        titulo = f"{linea} — cierre (opp ganadas · mes date_closed) vs. meta ({periodo_label})"
+        titulo = (
+            f"{linea} — cierre (CRM ganadas + renovaciones) vs. meta ({periodo_label})"
+        )
         ventas_mes = (
             sales.groupby("mes", as_index=False)[scol].sum()
             if sales is not None and not sales.empty and scol in sales
@@ -565,10 +568,10 @@ def render_linea_comun(linea: str, extra_kpi_label: str, extra_kpi_value):
     if linea == "Staff":
         st.caption(
             f"Todos los pesos son **antes de impuestos**. "
-            f"**Vendido Staff** = `expected_revenue` de oportunidades **ganadas** "
-            f"por **fecha en que se marcó Ganado** (`date_closed`). "
+            f"**Vendido Staff** = opp **ganadas** (`expected_revenue` · `date_closed`) "
+            f"**+ renovaciones** (valor de la OV nueva · fecha del evento). "
             f"Fuente: `{staff_vendido_fuente}`. Total período: {fmt_money(staff_vendido_anual)}. "
-            f"Perdidas/abiertas no cuentan. "
+            f"Si la renovación ya tiene opp ganada, no se duplica. "
             f"**Facturado** = líneas de asiento `display_type=product` (−`balance` COP)."
         )
     else:
@@ -598,9 +601,9 @@ def render_linea_comun(linea: str, extra_kpi_label: str, extra_kpi_value):
             st.caption(
                 f"Serie histórica de recurrencia (no alimenta el KPI ni el gráfico de cierre). "
                 f"Suma: {fmt_money(float(staff_recurrente_mes['vendido'].sum()) if not staff_recurrente_mes.empty else 0)}. "
-                f"El **Vendido** del período usa la oportunidad: {fmt_money(staff_vendido_anual)}."
+                f"El **Vendido** del período = CRM + renovaciones: {fmt_money(staff_vendido_anual)}."
             )
-        with st.expander("Detalle cierre Staff (opp ganadas · date_closed)"):
+        with st.expander("Detalle cierre Staff (CRM ganadas + renovaciones)"):
             st.dataframe(
                 staff_cierre_mes,
                 use_container_width=True, hide_index=True,
@@ -622,8 +625,8 @@ def render_linea_comun(linea: str, extra_kpi_label: str, extra_kpi_value):
                     "expected_revenue", "valor_vendido", "vendedor", "equipo", "opp_won_status",
                 ] if c in det.columns]
                 st.caption(
-                    "Mes = **`date_closed`** (cuando se marcó **Ganado**). Solo ganadas. "
-                    f"Suma del período: {fmt_money(staff_cierre_anual)}."
+                    "**Nuevo negocio:** mes = fecha en que se marcó **Ganado**. "
+                    f"Total cierre período: {fmt_money(staff_cierre_anual)}."
                 )
                 st.dataframe(
                     det[cols].sort_values("date_closed"),
@@ -635,6 +638,18 @@ def render_linea_comun(linea: str, extra_kpi_label: str, extra_kpi_value):
                 )
             else:
                 st.caption("Sin oportunidades Staff ganadas en el filtro.")
+            if renewals is not None and not renewals.empty:
+                st.caption(
+                    "**Renovaciones:** entran al vendido con el valor de la OV nueva "
+                    "(si esa OV no tiene ya una opp ganada, para no duplicar)."
+                )
+                cols_r = [c for c in [
+                    "date", "staff", "ov_name", "cliente", "amount_untaxed",
+                    "recurring_monthly", "start_date", "end_date",
+                ] if c in renewals.columns]
+                st.dataframe(renewals[cols_r], use_container_width=True, hide_index=True)
+            else:
+                st.caption("Sin renovaciones Staff registradas en el período.")
 
         with st.expander("Detalle OV Staff (referencia: amount_untaxed de 1 período)"):
             s = k.get("sales_ov")
@@ -739,7 +754,7 @@ with tab_resumen:
     st.caption(
         f"Montos **antes de impuestos**. Para cuadrar en Odoo · "
         f"**Vendido Staff (KPI = Cierre):** opp **ganadas** · `expected_revenue` · "
-        f"**date_closed** (`{staff_vendido_fuente}`). "
+        f"**date_closed** **+ renovaciones** (OV nueva). Fuente: `{staff_vendido_fuente}`. "
         f"Total: {fmt_money(staff_cierre_anual)}. "
         f"**Vendido Formación/Fábrica:** Ventas → Pedidos · Fecha del pedido = {periodo_label} · "
         f"Confirmado · Importe sin impuestos. "
@@ -1411,7 +1426,7 @@ with st.sidebar.expander("Fuentes Odoo y pendientes"):
         """
 - **Plazas activas** → foto al **fin del filtro** · `sale.order` `service_line=staff` · En progreso/Pausada · `start_date`≤corte≤`end_date`; 1 plaza = cadena `origin_order_id`
 - **Renovaciones** → `firefly.sale.staff.history` (`event_type=renewal`; fallback: `sale.order.log`)
-- **Vendido / Cierre Staff** → opp **ganadas** · `expected_revenue` · **date_closed** (cuando se ganó)
+- **Vendido / Cierre Staff** → opp **ganadas** (`expected_revenue` · `date_closed`) **+ renovaciones** (`firefly.sale.staff.history` · valor OV nueva); sin duplicar si la renovación ya tiene opp ganada
 - **Cierres CRM (todas las líneas)** → misma fecha: date_closed · won
 - **Vendido Formación/Fábrica** → OV confirmadas · `date_order` · s/imp. COP
 - **Neto YTD Staff** → plazas vigentes (`recurring_monthly` − `staff_purchase_amount` − fijo); *no* es el vendido CRM

@@ -70,7 +70,7 @@ OTHER_TEAMS_NORM = {
 # id=5 TRANSFORMACION DIGITAL en Firefly (no es Formación).
 OTHER_TEAM_IDS = {5}
 # Bust de caché Streamlit cuando cambia la lógica de clasificación / vendido Staff.
-_DATA_VERSION = 42
+_DATA_VERSION = 43
 
 
 def allowed_team_ids() -> set[int]:
@@ -1307,7 +1307,10 @@ def load_staff_sale_orders():
 
 @st.cache_data(ttl=600, show_spinner="Cargando renovaciones Staff (firefly_sale_staff)...")
 def load_staff_sale_renewals(date_from: str, date_to: str):
-    """Renovaciones desde `firefly.sale.staff.history` (reemplaza firefly.staffing.history)."""
+    """Renovaciones desde `firefly.sale.staff.history` (reemplaza firefly.staffing.history).
+
+    Enriquece cada evento con montos de la OV nueva (para sumar al Vendido Staff).
+    """
     model = "firefly.sale.staff.history"
     cols = ["date", "event_type", "staff_sale_order_id", "notes", "user_id", "old_value", "new_value"]
     if model not in _models_exist((model,)):
@@ -1332,6 +1335,45 @@ def load_staff_sale_renewals(date_from: str, date_to: str):
     df["mes"] = df["date"].dt.to_period("M").astype(str)
     df["staff"] = m2o_name(df["staff_sale_order_id"]) if "staff_sale_order_id" in df else ""
     df["usuario"] = m2o_name(df["user_id"]) if "user_id" in df else ""
+    df["order_id"] = m2o_id(df["staff_sale_order_id"]) if "staff_sale_order_id" in df else pd.NA
+
+    # Montos de la OV de renovación (valor a sumar al vendido).
+    so_ids = sorted({int(i) for i in pd.to_numeric(df["order_id"], errors="coerce").dropna().unique()})
+    so_cols = [
+        "name", "amount_untaxed", "recurring_monthly",
+        "start_date", "end_date", "date_order", "opportunity_id", "partner_id",
+    ]
+    sos = pd.DataFrame()
+    if so_ids:
+        try:
+            sos = search_read(
+                "sale.order",
+                [("id", "in", so_ids)],
+                pick_fields("sale.order", so_cols),
+                context={"active_test": False},
+            )
+        except Exception:
+            sos = pd.DataFrame()
+    if not sos.empty:
+        sos = sos.rename(columns={"id": "order_id", "name": "ov_name"})
+        sos["order_id"] = pd.to_numeric(sos["order_id"], errors="coerce")
+        sos["amount_untaxed"] = pd.to_numeric(sos.get("amount_untaxed", 0), errors="coerce").fillna(0.0)
+        sos["recurring_monthly"] = pd.to_numeric(sos.get("recurring_monthly", 0), errors="coerce").fillna(0.0)
+        sos["start_date"] = pd.to_datetime(sos.get("start_date"), errors="coerce")
+        sos["end_date"] = pd.to_datetime(sos.get("end_date"), errors="coerce")
+        sos["opp_id"] = m2o_id(sos["opportunity_id"]) if "opportunity_id" in sos.columns else pd.NA
+        sos["cliente"] = m2o_name(sos["partner_id"]) if "partner_id" in sos.columns else ""
+        keep = ["order_id", "ov_name", "amount_untaxed", "recurring_monthly",
+                "start_date", "end_date", "opp_id", "cliente"]
+        df = df.merge(sos[keep], on="order_id", how="left")
+    else:
+        df["ov_name"] = df.get("staff", "")
+        df["amount_untaxed"] = 0.0
+        df["recurring_monthly"] = 0.0
+        df["start_date"] = pd.NaT
+        df["end_date"] = pd.NaT
+        df["opp_id"] = pd.NA
+        df["cliente"] = ""
     return df, None
 
 

@@ -51,7 +51,7 @@ Cuentas analíticas: `Staffing IT`, `Formación TI`, `Fábrica Software`.
 | Proyección de plazas | 6 meses desde el fin del filtro; solo En progreso/Pausada ya vendidas |
 | Renovaciones del mes | `firefly.sale.staff.history` (`event_type=renewal`). Fallback: `sale.order.log` transferencias |
 | Rentabilidad Staff (recurso) | `recurring_monthly` − `staff_purchase_amount` − fijo de Diego (COP) |
-| Vendido / Cierre Staff | Oportunidades **ganadas** (`won_status=won`): Σ `expected_revenue` por mes de **`date_closed`** (fecha en que se marcó Ganado). No usa OV ni MRR |
+| Vendido / Cierre Staff | **Nuevo:** opp ganadas · `expected_revenue` · `date_closed`. **Renovación:** valor de la OV nueva (MRR×meses o s/imp.) · fecha del evento en `firefly.sale.staff.history`. Si la renovación ya tiene opp ganada, no se duplica |
 | Neto YTD Staff (rentabilidad) | Plazas vigentes vía firefly_sale_staff: ingreso − proveedor − fijo Diego. Indicador distinto del vendido CRM |
 | Cierre Staff (mes a mes) | Misma base que Vendido Staff |
 | Vendido Formación / Fábrica | `sale.order` confirmadas por **`date_order`**, s/imp. en **COP** = `amount_untaxed / currency_rate`. Si la OV está en USD sin TRM (`currency_rate≈1`), se avisa y no se convierte |
