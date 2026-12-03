@@ -141,8 +141,9 @@ rango_fechas = st.sidebar.date_input(
     "Rango de fechas",
     value=(date(hoy.year, 1, 1), hoy),
     format="DD/MM/YYYY",
-    help="Los gráficos y KPIs del período usan este rango. "
-         "«Mes actual» = último mes del rango (p. ej. ene–ago → agosto).",
+    help="Todo el reporte se alinea a este rango: vendido/facturado/leads "
+         "entre inicio y fin; plazas activas y proyecciones = foto al "
+         "**fin del rango** (no al calendario de hoy).",
 )
 if isinstance(rango_fechas, (list, tuple)) and len(rango_fechas) == 2:
     fecha_desde, fecha_hasta = rango_fechas[0], rango_fechas[1]
@@ -187,14 +188,17 @@ if resolved_teams:
 
 d1, d2 = fecha_desde.isoformat(), fecha_hasta.isoformat()
 periodo_label = f"{fecha_desde:%d/%m/%Y} – {fecha_hasta:%d/%m/%Y}"
-desde_12m = (pd.Period(hoy, freq="M") - 11).to_timestamp().date().isoformat()
-hoy_iso = hoy.isoformat()
+# Ancla temporal del reporte = fin del filtro (no date.today()).
+as_of = fecha_hasta
+as_of_iso = as_of.isoformat()
+as_of_label = f"{as_of:%d/%m/%Y}"
+desde_12m = (pd.Period(as_of, freq="M") - 11).to_timestamp().date().isoformat()
 months_year = months_between(fecha_desde, fecha_hasta)
 n_meses_periodo = max(len(months_year), 1)
 meses_12 = month_list(desde_12m, 12)
-meses_6fwd = [str(pd.Period(hoy, freq="M") + i) for i in range(1, 7)]
-# «Mes actual» = último mes del filtro (no el calendario de hoy).
-mes_actual_key = months_year[-1] if months_year else f"{hoy.year}-{hoy.month:02d}"
+meses_6fwd = [str(pd.Period(as_of, freq="M") + i) for i in range(1, 7)]
+# «Mes actual» = último mes del filtro.
+mes_actual_key = months_year[-1] if months_year else f"{as_of.year}-{as_of.month:02d}"
 mes_actual_label = _fmt_mes_label(mes_actual_key)
 
 # ─────────────────────────────────────────────
@@ -283,7 +287,7 @@ if not sales_all.empty and "fx_sin_trm" in sales_all.columns:
             "para la fecha del pedido, o corrige la tasa en la OV."
         )
 won_all = load_won(d1, d2, team_ids)
-won_12m = load_won(desde_12m, hoy_iso, team_ids)
+won_12m = load_won(desde_12m, as_of_iso, team_ids)
 leads_all = load_leads_full(d1, d2, team_ids)
 pipeline = load_open_pipeline(team_ids)
 # Facturado = equipo de la factura + base imponible en COP compañía.
@@ -744,21 +748,24 @@ with tab_resumen:
         f"Equipo del asiento. TRANSFORMACION DIGITAL no entra."
     )
 
-    # 2. Plazas
-    st.markdown("#### 2. ¿Cuántas plazas activas tenemos y qué esperamos en los próximos meses?")
-    plazas_hoy = 0
+    # 2. Plazas (foto al fin del filtro, no al calendario)
+    st.markdown(
+        f"#### 2. ¿Cuántas plazas activas teníamos al {as_of_label} "
+        f"y qué esperamos en los 6 meses siguientes?"
+    )
+    plazas_al_corte = 0
     fuente_plazas = "suscripciones"
     if staff_req is not None and not staff_req.empty:
-        plazas_hoy = count_staff_plazas_activas(staff_req, as_of=hoy)
+        plazas_al_corte = count_staff_plazas_activas(staff_req, as_of=as_of)
         fuente_plazas = (
             "sale.order Staff (firefly_sale_staff): En progreso/Pausada "
-            "+ vigencia start_date ≤ hoy ≤ end_date"
+            f"+ vigencia start_date ≤ {as_of_label} ≤ end_date"
         )
         hist_plazas = staffing_coverage(staff_req, meses_12)
         proy_plazas = staffing_coverage(staff_req, meses_6fwd, states=("confirmed",))
     elif subs_df is not None and not subs_df.empty:
-        plazas_hoy = count_staff_plazas_activas(subs_df, as_of=hoy)
-        fuente_plazas = "sale.order suscripciones vigentes hoy (estado + start/end)"
+        plazas_al_corte = count_staff_plazas_activas(subs_df, as_of=as_of)
+        fuente_plazas = f"sale.order suscripciones vigentes al {as_of_label} (estado + start/end)"
         hist_plazas = subscription_coverage(subs_df, meses_12)
         proy_plazas = subscription_coverage(subs_df, meses_6fwd)
     else:
@@ -766,14 +773,15 @@ with tab_resumen:
         proy_plazas = pd.DataFrame(columns=["mes", "activas"])
 
     c1, c2, c3 = st.columns(3)
-    c1.metric("Plazas activas hoy", plazas_hoy)
+    c1.metric(f"Plazas activas al {as_of_label}", plazas_al_corte)
     if not proy_plazas.empty:
         c2.metric("Plazas proyectadas a 6 meses", int(proy_plazas["activas"].iloc[-1]))
-        delta = int(proy_plazas["activas"].iloc[-1] - plazas_hoy)
+        delta = int(proy_plazas["activas"].iloc[-1] - plazas_al_corte)
         c3.metric("Variación esperada", f"{delta:+d}")
     st.caption(
         f"Fuente: {fuente_plazas} (misma regla que el cron de OC en firefly_sale_staff). "
-        f"La proyección solo cuenta plazas YA vendidas con vigencia futura (no ventas nuevas)."
+        f"Histórico = 12 meses hasta el fin del filtro; proyección = 6 meses desde ahí. "
+        f"Solo plazas YA vendidas con vigencia (no ventas nuevas)."
     )
     if err_staff:
         st.warning(err_staff)
@@ -900,25 +908,25 @@ with tab_resumen:
 # --- Staff --------------------------------------------------------------
 with tab_staff:
     if staff_req is not None and not staff_req.empty:
-        plazas_actuales = count_staff_plazas_activas(staff_req, as_of=hoy)
-        plazas_detalle = staff_active_today(staff_req, as_of=hoy)
+        plazas_actuales = count_staff_plazas_activas(staff_req, as_of=as_of)
+        plazas_detalle = staff_active_today(staff_req, as_of=as_of)
     elif subs_df is not None and not subs_df.empty:
-        plazas_actuales = count_staff_plazas_activas(subs_df, as_of=hoy)
-        plazas_detalle = staff_active_today(subs_df, as_of=hoy)
+        plazas_actuales = count_staff_plazas_activas(subs_df, as_of=as_of)
+        plazas_detalle = staff_active_today(subs_df, as_of=as_of)
     else:
         plazas_actuales = 0
         plazas_detalle = pd.DataFrame()
 
     renov_mes = int(renewals.loc[renewals["mes"] == mes_actual_key].shape[0]) if renewals is not None and not renewals.empty else 0
-    render_linea_comun("Staff", "Plazas activas actualmente", plazas_actuales)
+    render_linea_comun("Staff", f"Plazas activas al {as_of_label}", plazas_actuales)
     st.metric(f"Suscripciones renovadas en {mes_actual_label}", renov_mes)
 
-    st.markdown(f"#### Plazas activas hoy ({hoy:%d/%m/%Y})")
+    st.markdown(f"#### Plazas activas al {as_of_label}")
     st.caption(
         "Misma regla que el cron de OC en firefly_sale_staff: "
         "`subscription_state` En progreso/Pausada **y** "
-        "`start_date` ≤ hoy ≤ `end_date` (sin fin = sin tope). "
-        "Una fila = una plaza (cadena `origin_order_id`)."
+        f"`start_date` ≤ {as_of_label} ≤ `end_date` (sin fin = sin tope). "
+        "Foto al **fin del rango** del filtro. Una fila = una plaza (cadena `origin_order_id`)."
     )
     if plazas_detalle is not None and not plazas_detalle.empty:
         tabla_activas = plazas_detalle.copy()
@@ -972,7 +980,10 @@ with tab_staff:
             },
         )
     else:
-        st.info("Ninguna plaza cumple vigencia hoy (En progreso/Pausada + start/end).")
+        st.info(
+            f"Ninguna plaza cumple vigencia al {as_of_label} "
+            "(En progreso/Pausada + start/end)."
+        )
 
     st.divider()
     st.markdown("#### 📈 Tendencia de plazas (12 meses) y proyección (6 meses, plazas ya vendidas)")
@@ -1392,7 +1403,7 @@ with tab_vendedor:
 with st.sidebar.expander("Fuentes Odoo y pendientes"):
     st.markdown(
         """
-- **Plazas activas hoy** → `sale.order` `service_line=staff` · En progreso/Pausada · `start_date`≤hoy≤`end_date`; 1 plaza = cadena `origin_order_id`
+- **Plazas activas** → foto al **fin del filtro** · `sale.order` `service_line=staff` · En progreso/Pausada · `start_date`≤corte≤`end_date`; 1 plaza = cadena `origin_order_id`
 - **Renovaciones** → `firefly.sale.staff.history` (`event_type=renewal`; fallback: `sale.order.log`)
 - **Vendido / Cierre Staff** → opp **ganadas** · `expected_revenue` · **date_closed** (cuando se ganó)
 - **Cierres CRM (todas las líneas)** → misma fecha: date_closed · won
