@@ -70,7 +70,7 @@ OTHER_TEAMS_NORM = {
 # id=5 TRANSFORMACION DIGITAL en Firefly (no es Formación).
 OTHER_TEAM_IDS = {5}
 # Bust de caché Streamlit cuando cambia la lógica de clasificación / vendido Staff.
-_DATA_VERSION = 36
+_DATA_VERSION = 38
 
 
 def allowed_team_ids() -> set[int]:
@@ -1112,6 +1112,73 @@ def _staff_one_per_chain(df: pd.DataFrame) -> pd.DataFrame:
         out["_rank"] = 5
     out = out.sort_values(["chain_id", "_rank", "id"] if "id" in out.columns else ["chain_id", "_rank"])
     return out.drop_duplicates(subset=["chain_id"], keep="first").drop(columns=["_rank"], errors="ignore")
+
+
+def staff_vigente_mask(df: pd.DataFrame, as_of=None) -> pd.Series:
+    """Vigencia contractual: start ≤ as_of ≤ end (end vacío = sin tope).
+
+    Misma regla que `firefly_sale_staff` al buscar contratos activos para OC.
+    Sin `start_date` la fila NO cuenta (no abrir el filtro).
+    """
+    if df is None or df.empty:
+        return pd.Series(dtype=bool)
+    as_of = pd.Timestamp(as_of).normalize() if as_of is not None else pd.Timestamp.today().normalize()
+    start_col = "date_start" if "date_start" in df.columns else (
+        "start_date" if "start_date" in df.columns else None
+    )
+    end_col = "date_end" if "date_end" in df.columns else (
+        "end_date" if "end_date" in df.columns else None
+    )
+    if start_col is None:
+        # Sin fecha de inicio no podemos afirmar vigencia → excluir.
+        return pd.Series(False, index=df.index)
+    start = pd.to_datetime(df[start_col], errors="coerce").dt.normalize()
+    started = start.notna() & (start <= as_of)
+    if end_col is None:
+        return started
+    end = pd.to_datetime(df[end_col], errors="coerce").dt.normalize()
+    not_ended = end.isna() | (end >= as_of)
+    return started & not_ended
+
+
+def staff_active_state_mask(df: pd.DataFrame) -> pd.Series:
+    """En progreso / Pausada. Prefiere subscription_state; fallback a state remapeado."""
+    if df is None or df.empty:
+        return pd.Series(dtype=bool)
+    if "subscription_state" in df.columns:
+        sub = df["subscription_state"].fillna("").astype(str)
+        return sub.isin(SUB_ACTIVE_STATES)
+    if "state" in df.columns:
+        return df["state"].isin(STAFF_ACTIVE_STATES)
+    return pd.Series(False, index=df.index)
+
+
+def staff_active_today(df: pd.DataFrame, as_of=None) -> pd.DataFrame:
+    """Plazas activas a `as_of`: estado En progreso/Pausada + vigencia start/end.
+
+    Alineado con el dominio del cron de OC en firefly_sale_staff:
+      subscription_state in (3_progress, 4_paused)
+      start_date <= hoy
+      end_date vacío o >= hoy
+    Una fila por cadena (`chain_id`).
+    """
+    if df is None or df.empty:
+        return pd.DataFrame()
+    out = df.loc[staff_active_state_mask(df)].copy()
+    if out.empty:
+        return out
+    out = out.loc[staff_vigente_mask(out, as_of=as_of)]
+    return _staff_one_per_chain(out)
+
+
+def count_staff_plazas_activas(df: pd.DataFrame, as_of=None) -> int:
+    """Cuenta plazas (cadenas) activas a `as_of`."""
+    act = staff_active_today(df, as_of=as_of)
+    if act.empty:
+        return 0
+    if "chain_id" in act.columns:
+        return int(act["chain_id"].nunique())
+    return int(len(act))
 
 
 @st.cache_data(ttl=600, show_spinner="Cargando plazas Staff (sale.order · firefly_sale_staff)...")

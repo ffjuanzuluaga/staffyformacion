@@ -42,6 +42,8 @@ from odoo_io import (
     load_won,
     month_list,
     resolve_linea_teams,
+    count_staff_plazas_activas,
+    staff_active_today,
     staff_recurrente_monthly,
     staffing_coverage,
     staffing_pnl_monthly,
@@ -747,17 +749,16 @@ with tab_resumen:
     plazas_hoy = 0
     fuente_plazas = "suscripciones"
     if staff_req is not None and not staff_req.empty:
-        act = staff_req[staff_req["state"] == "confirmed"] if "state" in staff_req.columns else staff_req
-        if "chain_id" in act.columns:
-            plazas_hoy = int(act["chain_id"].nunique())
-        else:
-            plazas_hoy = int(len(act))
-        fuente_plazas = "sale.order Staff (firefly_sale_staff · service_line=staff)"
+        plazas_hoy = count_staff_plazas_activas(staff_req, as_of=hoy)
+        fuente_plazas = (
+            "sale.order Staff (firefly_sale_staff): En progreso/Pausada "
+            "+ vigencia start_date ≤ hoy ≤ end_date"
+        )
         hist_plazas = staffing_coverage(staff_req, meses_12)
         proy_plazas = staffing_coverage(staff_req, meses_6fwd, states=("confirmed",))
     elif subs_df is not None and not subs_df.empty:
-        plazas_hoy = int(subs_df["subscription_state"].isin(["3_progress", "4_paused"]).sum())
-        fuente_plazas = "sale.order suscripciones en progreso"
+        plazas_hoy = count_staff_plazas_activas(subs_df, as_of=hoy)
+        fuente_plazas = "sale.order suscripciones vigentes hoy (estado + start/end)"
         hist_plazas = subscription_coverage(subs_df, meses_12)
         proy_plazas = subscription_coverage(subs_df, meses_6fwd)
     else:
@@ -770,7 +771,10 @@ with tab_resumen:
         c2.metric("Plazas proyectadas a 6 meses", int(proy_plazas["activas"].iloc[-1]))
         delta = int(proy_plazas["activas"].iloc[-1] - plazas_hoy)
         c3.metric("Variación esperada", f"{delta:+d}")
-    st.caption(f"Fuente: {fuente_plazas}. La proyección solo cuenta plazas YA vendidas con vigencia futura (no ventas nuevas).")
+    st.caption(
+        f"Fuente: {fuente_plazas} (misma regla que el cron de OC en firefly_sale_staff). "
+        f"La proyección solo cuenta plazas YA vendidas con vigencia futura (no ventas nuevas)."
+    )
     if err_staff:
         st.warning(err_staff)
     if not hist_plazas.empty:
@@ -896,18 +900,40 @@ with tab_resumen:
 # --- Staff --------------------------------------------------------------
 with tab_staff:
     if staff_req is not None and not staff_req.empty:
-        act = staff_req[staff_req["state"] == "confirmed"] if "state" in staff_req.columns else staff_req
-        if "chain_id" in act.columns:
-            plazas_actuales = int(act["chain_id"].nunique())
-        else:
-            plazas_actuales = int(len(act))
+        plazas_actuales = count_staff_plazas_activas(staff_req, as_of=hoy)
+        plazas_detalle = staff_active_today(staff_req, as_of=hoy)
     elif subs_df is not None and not subs_df.empty:
-        plazas_actuales = int(subs_df["subscription_state"].isin(["3_progress", "4_paused"]).sum())
+        plazas_actuales = count_staff_plazas_activas(subs_df, as_of=hoy)
+        plazas_detalle = staff_active_today(subs_df, as_of=hoy)
     else:
         plazas_actuales = 0
+        plazas_detalle = pd.DataFrame()
 
     renov_mes = int(renewals.loc[renewals["mes"] == mes_actual_key].shape[0]) if renewals is not None and not renewals.empty else 0
     render_linea_comun("Staff", "Plazas activas actualmente", plazas_actuales)
+    if plazas_detalle is not None and not plazas_detalle.empty:
+        nombres = ", ".join(
+            f"{r['name']} ({r['cliente']})"
+            for _, r in plazas_detalle.iterrows()
+            if "name" in plazas_detalle.columns
+        )
+        st.caption(
+            f"Activa hoy ({hoy:%d/%m/%Y}) = En progreso/Pausada **y** "
+            f"`start_date` ≤ hoy ≤ `end_date`. Misma regla que firefly_sale_staff. "
+            f"Hoy suman: **{nombres}**. "
+            f"Las En progreso con inicio futuro (p. ej. 2027) no cuentan."
+        )
+        cols_act = [c for c in [
+            "name", "cliente", "recurso", "rol", "subscription_state",
+            "start_date", "end_date", "recurring_monthly", "chain_id",
+        ] if c in plazas_detalle.columns]
+        with st.expander(f"Ver las {plazas_actuales} plazas que suman hoy", expanded=True):
+            st.dataframe(plazas_detalle[cols_act], use_container_width=True, hide_index=True)
+    else:
+        st.caption(
+            f"Activa hoy ({hoy:%d/%m/%Y}) = En progreso/Pausada **y** "
+            f"`start_date` ≤ hoy ≤ `end_date`. Ninguna cumple vigencia hoy."
+        )
     st.metric(f"Suscripciones renovadas en {mes_actual_label}", renov_mes)
 
     st.divider()
@@ -1328,7 +1354,7 @@ with tab_vendedor:
 with st.sidebar.expander("Fuentes Odoo y pendientes"):
     st.markdown(
         """
-- **Plazas** → `sale.order` con `service_line=staff` (firefly_sale_staff); 1 plaza = cadena `origin_order_id`
+- **Plazas activas hoy** → `sale.order` `service_line=staff` · En progreso/Pausada · `start_date`≤hoy≤`end_date`; 1 plaza = cadena `origin_order_id`
 - **Renovaciones** → `firefly.sale.staff.history` (`event_type=renewal`; fallback: `sale.order.log`)
 - **Vendido / Cierre Staff** → opp **ganadas** · `expected_revenue` · **date_closed** (cuando se ganó)
 - **Cierres CRM (todas las líneas)** → misma fecha: date_closed · won
